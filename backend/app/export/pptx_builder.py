@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-from typing import Tuple
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
@@ -20,7 +19,7 @@ THEME_PALETTES = {
 
 
 def build_pptx_bytes(lecture: Lecture, theme: str = "indigo") -> bytes:
-    """Generates a styled 16:9 PowerPoint (.pptx) deck from the lecture's presentation slides."""
+    """Generates a cleanly spaced 16:9 PowerPoint (.pptx) deck with zero text overlap."""
     bg_color, accent_color, text_color, muted_color = THEME_PALETTES.get(theme, THEME_PALETTES["indigo"])
     is_light = theme == "academic"
 
@@ -35,7 +34,6 @@ def build_pptx_bytes(lecture: Lecture, theme: str = "indigo") -> bytes:
     for idx, slide_data in enumerate(slides):
         slide = prs.slides.add_slide(blank_layout)
 
-        # Slide background
         bg = slide.background
         fill = bg.fill
         fill.solid()
@@ -48,7 +46,7 @@ def build_pptx_bytes(lecture: Lecture, theme: str = "indigo") -> bytes:
         stripe.line.fill.background()
 
         # Course & slide metadata chip
-        meta_box = slide.shapes.add_textbox(Inches(0.8), Inches(0.45), Inches(8.5), Inches(0.4))
+        meta_box = slide.shapes.add_textbox(Inches(0.8), Inches(0.42), Inches(9.5), Inches(0.35))
         meta_tf = meta_box.text_frame
         meta_tf.word_wrap = True
         p = meta_tf.paragraphs[0]
@@ -59,63 +57,61 @@ def build_pptx_bytes(lecture: Lecture, theme: str = "indigo") -> bytes:
         p.font.color.rgb = accent_color
 
         # Slide number top-right
-        num_box = slide.shapes.add_textbox(Inches(11.3), Inches(0.45), Inches(1.2), Inches(0.4))
+        num_box = slide.shapes.add_textbox(Inches(11.3), Inches(0.42), Inches(1.2), Inches(0.35))
         num_p = num_box.text_frame.paragraphs[0]
         num_p.text = f"{idx + 1} / {total}"
         num_p.font.size = Pt(12)
         num_p.font.color.rgb = muted_color
 
-        # Title
-        title_box = slide.shapes.add_textbox(Inches(0.8), Inches(1.05), Inches(11.7), Inches(1.1))
-        title_tf = title_box.text_frame
-        title_tf.word_wrap = True
-        tp = title_tf.paragraphs[0]
+        # Title + Subtitle inside ONE flowing text frame so they NEVER overlap
+        header_box = slide.shapes.add_textbox(Inches(0.8), Inches(0.95), Inches(11.7), Inches(1.55))
+        htf = header_box.text_frame
+        htf.word_wrap = True
+
+        tp = htf.paragraphs[0]
         tp.text = slide_data.title
-        tp.font.size = Pt(34 if idx == 0 else 28)
+        is_long_title = len(slide_data.title) > 42
+        tp.font.size = Pt(26 if is_long_title else (32 if idx == 0 else 28))
         tp.font.bold = True
         tp.font.color.rgb = text_color
+        tp.space_after = Pt(6)
 
-        # Subtitle
-        body_top = 2.15
         if slide_data.subtitle:
-            sub_box = slide.shapes.add_textbox(Inches(0.8), Inches(1.9), Inches(11.5), Inches(0.55))
-            sub_tf = sub_box.text_frame
-            sub_tf.word_wrap = True
-            sp = sub_tf.paragraphs[0]
+            sp = htf.add_paragraph()
             sp.text = slide_data.subtitle
-            sp.font.size = Pt(16)
+            sp.font.size = Pt(15)
             sp.font.color.rgb = muted_color
-            body_top = 2.55
+            sp.space_after = Pt(4)
 
-        # Bullet points
-        bullets_box = slide.shapes.add_textbox(Inches(0.9), Inches(body_top), Inches(11.3), Inches(3.25))
+        # Bullet points positioned cleanly below header
+        body_top = 2.65 if is_long_title else 2.45
+        bullets_box = slide.shapes.add_textbox(Inches(0.9), Inches(body_top), Inches(11.4), Inches(3.15))
         btf = bullets_box.text_frame
         btf.word_wrap = True
         for b_idx, bullet in enumerate(slide_data.bullets):
             bp = btf.paragraphs[0] if b_idx == 0 else btf.add_paragraph()
             bp.text = f"▸  {bullet}"
-            bp.font.size = Pt(18)
+            bp.font.size = Pt(17)
             bp.font.color.rgb = text_color
-            bp.space_after = Pt(14)
+            bp.space_after = Pt(12)
 
         # Key takeaway banner
         card_color = RGBColor(238, 242, 255) if is_light else RGBColor(30, 41, 59)
-        card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.8), Inches(5.95), Inches(11.7), Inches(0.95))
+        card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.8), Inches(5.85), Inches(11.7), Inches(1.05))
         card.fill.solid()
         card.fill.fore_color.rgb = card_color
         card.line.color.rgb = accent_color
         card.line.width = Pt(1.0)
 
-        tk_box = slide.shapes.add_textbox(Inches(1.1), Inches(6.12), Inches(11.1), Inches(0.65))
+        tk_box = slide.shapes.add_textbox(Inches(1.05), Inches(6.02), Inches(11.2), Inches(0.75))
         tk_tf = tk_box.text_frame
         tk_tf.word_wrap = True
         tk_p = tk_tf.paragraphs[0]
         tk_p.text = f"KEY TAKEAWAY:  {slide_data.key_takeaway}"
-        tk_p.font.size = Pt(14)
+        tk_p.font.size = Pt(13)
         tk_p.font.bold = True
         tk_p.font.color.rgb = accent_color if is_light else text_color
 
-        # Speaker notes
         if slide_data.speaker_notes:
             notes_slide = slide.notes_slide
             notes_slide.notes_text_frame.text = slide_data.speaker_notes

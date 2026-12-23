@@ -112,10 +112,9 @@ async def process_file_job(job_id: str, lecture_id: str, saved_path: str, origin
         await asyncio.sleep(0.2)
 
         _update_job(job, "vector_indexing", 78, "Generating vector embeddings, PPT deck, notes & quiz...")
-        notes = StudyContentGenerator.generate_notes(title, chunks, is_pdf=is_pdf)
-        ppt_slides = StudyContentGenerator.generate_ppt_slides(title, chunks, is_pdf=is_pdf)
-        quiz = StudyContentGenerator.generate_quiz(title, chunks, is_pdf=is_pdf)
-        videos = StudyContentGenerator.curate_similar_videos(title)
+        notes, ppt_slides, quiz, videos = await asyncio.to_thread(
+            StudyContentGenerator.generate_all, title, chunks, is_pdf
+        )
 
         course_code = "PDF-LEC" if is_pdf else ("TXT-LEC" if is_text else ("AUD-LEC" if is_audio else "VID-LEC"))
         lecture = Lecture(
@@ -163,26 +162,32 @@ async def process_link_job(job_id: str, lecture_id: str, url: str) -> None:
         parsed = urlparse(url)
         is_youtube = "youtube.com" in parsed.netloc.lower() or "youtu.be" in parsed.netloc.lower()
 
-        _update_job(job, "parsing", 25, "Fetching lecture metadata & stream details...")
+        _update_job(job, "parsing", 25, "Fetching lecture metadata & captions...")
         title, author = await LectureParser.fetch_url_metadata(url)
-        await asyncio.sleep(0.25)
 
+        transcript: list[TranscriptSegment] = []
         duration = 720.0
-        transcript = LectureParser.build_media_transcript_placeholder(
-            title,
-            duration=duration,
-            source_note=f"Linked source URL: {url}",
-        )
+        if is_youtube:
+            _update_job(job, "transcribing", 40, "Extracting timestamped YouTube transcript...")
+            transcript, yt_duration = await asyncio.to_thread(LectureParser.fetch_youtube_transcript, url)
+            if transcript:
+                duration = yt_duration
 
-        _update_job(job, "chunking", 58, "Segmenting lecture content & preserving timestamps...")
+        if not transcript:
+            transcript = LectureParser.build_media_transcript_placeholder(
+                title,
+                duration=duration,
+                source_note="Captions were unavailable for this URL.",
+            )
+
+        _update_job(job, "chunking", 58, "Segmenting lecture transcript & preserving timestamps...")
         chunks = LectureChunker.chunk_transcript(lecture_id, transcript, "video")
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.15)
 
-        _update_job(job, "vector_indexing", 82, "Indexing vectors & generating PPT slides, notes & quiz...")
-        notes = StudyContentGenerator.generate_notes(title, chunks, is_pdf=False)
-        ppt_slides = StudyContentGenerator.generate_ppt_slides(title, chunks, is_pdf=False)
-        quiz = StudyContentGenerator.generate_quiz(title, chunks, is_pdf=False)
-        videos = StudyContentGenerator.curate_similar_videos(title)
+        _update_job(job, "vector_indexing", 82, "Synthesizing study notes, PPT slides & quiz...")
+        notes, ppt_slides, quiz, videos = await asyncio.to_thread(
+            StudyContentGenerator.generate_all, title, chunks, False
+        )
 
         lecture = Lecture(
             id=lecture_id,

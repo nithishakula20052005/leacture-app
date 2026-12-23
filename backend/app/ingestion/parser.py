@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from pypdf import PdfReader
+from youtube_transcript_api import YouTubeTranscriptApi
 
 from ..models import SlidePage, TranscriptSegment
+
+logger = logging.getLogger(__name__)
 
 SLIDE_COLORS = [
     "#1e1b4b",
@@ -20,6 +24,16 @@ SLIDE_COLORS = [
     "#3b0764",
     "#172554",
 ]
+
+CAPTION_NOISE_RE = re.compile(r"\[(?:music|applause|laughter|clears throat|inaudible|silence)\]", re.IGNORECASE)
+FILLER_RE = re.compile(r"\b(?:uh+|um+)\b", re.IGNORECASE)
+
+
+def _clean_caption_text(text: str) -> str:
+    cleaned = CAPTION_NOISE_RE.sub(" ", text)
+    cleaned = FILLER_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
 
 
 def _parse_timestamp_to_seconds(ts: str) -> float:
@@ -33,6 +47,25 @@ def _parse_timestamp_to_seconds(ts: str) -> float:
         return float(parts[0])
     except ValueError:
         return 0.0
+
+
+def extract_youtube_video_id(url: str) -> Optional[str]:
+    parsed = urlparse(url.strip())
+    host = parsed.netloc.lower()
+    if "youtu.be" in host:
+        vid = parsed.path.strip("/").split("/")[0]
+        return vid or None
+    if "youtube.com" in host or "youtube-nocookie.com" in host:
+        qs = parse_qs(parsed.query)
+        if "v" in qs and qs["v"]:
+            return qs["v"][0]
+        parts = [p for p in parsed.path.split("/") if p]
+        for prefix in ("live", "embed", "shorts", "v"):
+            if prefix in parts:
+                idx = parts.index(prefix)
+                if idx + 1 < len(parts):
+                    return parts[idx + 1]
+    return None
 
 
 class LectureParser:
@@ -51,7 +84,7 @@ class LectureParser:
 
             title = lines[0] if lines else f"Slide {page_num}"
             if len(title) > 72:
-                title = title[:69] + "..."
+                title = title[:69].rsplit(" ", 1)[0] + "..."
 
             bullets: List[str] = []
             for line in lines[1:]:
@@ -93,7 +126,7 @@ class LectureParser:
                 start_s = _parse_timestamp_to_seconds(match.group(1))
                 end_s = _parse_timestamp_to_seconds(match.group(2))
                 text = re.sub(r"<[^>]+>", "", match.group(3))
-                text = re.sub(r"\s+", " ", text).strip()
+                text = _clean_caption_text(text)
                 if text:
                     segments.append(
                         TranscriptSegment(
@@ -106,7 +139,6 @@ class LectureParser:
                     )
 
         if not segments:
-            # Split plain text/markdown into paragraph-sized logical segments
             paragraphs = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]
             if not paragraphs and raw:
                 paragraphs = [raw]
@@ -129,14 +161,104 @@ class LectureParser:
         return segments, duration
 
     @staticmethod
+    def fetch_youtube_transcript(url: str) -> Tuple[List[TranscriptSegment], float]:
+        """
+        Fetches real captions/transcript from YouTube and merges short caption lines
+        into ~45-second readable transcript segments with accurate timestamps.
+        """
+        video_id = extract_youtube_video_id(url)
+        if not video_id:
+            return [], 0.0
+
+        try:
+            ytt = YouTubeTranscriptApi()
+            transcript_list = ytt.list(video_id)
+            chosen = None
+            for langs in (["en", "en-US", "en-GB", "en-IN"],):
+                try:
+                    chosen = transcript_list.find_transcript(langs)
+                    break
+                except Exception:
+                    pass
+
+            if chosen is None:
+                available = list(transcript_list)
+                if available:
+                    first = available[0]
+                    chosen = first.translate("en") if getattr(first, "is_translatable", False) else first
+
+            if chosen is None:
+                return [], 0.0
+
+            raw_snippets = list(chosen.fetch())
+        except Exception as exc:
+            logger.warning("Could not fetch YouTube transcript for %s: %s", video_id, exc)
+            return [], 0.0
+
+        if not raw_snippets:
+            return [], 0.0
+
+        # Merge short caption snippets into ~45-second / ~90-word blocks
+        segments: List[TranscriptSegment] = []
+        buf_texts: List[str] = []
+        buf_start: Optional[float] = None
+        buf_end: float = 0.0
+        buf_words = 0
+
+        for item in raw_snippets:
+            raw_text = getattr(item, "text", None) or (item.get("text", "") if isinstance(item, dict) else "")
+            start = float(getattr(item, "start", 0.0) if hasattr(item, "start") else item.get("start", 0.0))
+            dur = float(getattr(item, "duration", 3.0) if hasattr(item, "duration") else item.get("duration", 3.0))
+
+            cleaned = _clean_caption_text(raw_text)
+            if not cleaned:
+                continue
+
+            if buf_start is None:
+                buf_start = start
+
+            buf_texts.append(cleaned)
+            buf_end = max(buf_end, start + dur)
+            buf_words += len(cleaned.split())
+
+            if (buf_end - buf_start >= 45.0) or (buf_words >= 95):
+                segments.append(
+                    TranscriptSegment(
+                        id=f"seg-{len(segments) + 1}",
+                        start_time=round(buf_start, 1),
+                        end_time=round(buf_end, 1),
+                        speaker="Lecturer",
+                        text=" ".join(buf_texts),
+                    )
+                )
+                buf_texts = []
+                buf_start = None
+                buf_words = 0
+
+        if buf_texts and buf_start is not None:
+            segments.append(
+                TranscriptSegment(
+                    id=f"seg-{len(segments) + 1}",
+                    start_time=round(buf_start, 1),
+                    end_time=round(buf_end, 1),
+                    speaker="Lecturer",
+                    text=" ".join(buf_texts),
+                )
+            )
+
+        total_duration = segments[-1].end_time if segments else 0.0
+        logger.info("Extracted %d merged transcript segments (%.1fs) for YouTube %s", len(segments), total_duration, video_id)
+        return segments, total_duration
+
+    @staticmethod
     def build_media_transcript_placeholder(title: str, duration: float = 600.0, source_note: str = "") -> List[TranscriptSegment]:
-        """Creates structured timestamped segments when no ASR API key is configured."""
+        """Fallback segments when a media file/URL has no extractable captions or ASR key."""
         labels = [
             (0.0, 90.0, f"Introduction to {title}: motivating problem, learning objectives, and roadmap. {source_note}".strip()),
             (90.0, 220.0, f"Core definitions, notation, and foundational assumptions underlying {title}."),
-            (220.0, 380.0, f"Step-by-step walkthrough of the primary method and key mathematical derivation in {title}."),
-            (380.0, 500.0, f"Worked example, complexity trade-offs, and common pitfalls when applying {title}."),
-            (500.0, max(560.0, duration), f"Summary of essential takeaways, exam checklist items, and recommended follow-up study for {title}."),
+            (220.0, 380.0, f"Step-by-step walkthrough of the primary method and key derivations in {title}."),
+            (380.0, 500.0, f"Worked examples, trade-offs, and common pitfalls when applying {title}."),
+            (500.0, max(560.0, duration), f"Summary of essential takeaways and follow-up study for {title}."),
         ]
         segments: List[TranscriptSegment] = []
         for idx, (start_t, end_t, text) in enumerate(labels):
@@ -153,7 +275,7 @@ class LectureParser:
 
     @staticmethod
     async def fetch_url_metadata(url: str) -> Tuple[str, Optional[str]]:
-        """Attempts to fetch a clean video title and author using YouTube oEmbed when reachable."""
+        """Fetches a clean video title and author using YouTube oEmbed when reachable."""
         parsed = urlparse(url)
         host = parsed.netloc.lower()
         is_youtube = "youtube.com" in host or "youtu.be" in host
