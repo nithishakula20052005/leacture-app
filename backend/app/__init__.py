@@ -1,0 +1,1 @@
+"""LearnEasy backend package."""

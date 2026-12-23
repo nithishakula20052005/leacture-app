@@ -1,0 +1,29 @@
+services:
+  learneasy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: learneasy
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENVIRONMENT: production
+      DATA_DIR: /app/data
+      STATIC_DIR: /app/static
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
+      SEED_DEMO_LECTURES: ${SEED_DEMO_LECTURES:-true}
+    volumes:
+      - learneasy_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  learneasy_data:

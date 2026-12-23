@@ -1,0 +1,10 @@
+{
+  "name": "learneasy",
+  "private": true,
+  "version": "2.0.0",
+  "scripts": {
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "test:backend": "python -m pytest backend/tests -v"
+  }
+}

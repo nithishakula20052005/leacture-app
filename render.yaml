@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: learneasy
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SEED_DEMO_LECTURES
+        value: "true"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+    disk:
+      name: learneasy-data
+      mountPath: /app/data
+      sizeGB: 1
