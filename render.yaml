@@ -2,7 +2,7 @@ services:
   - type: web
     name: learneasy
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
     envVars:
       - key: ENVIRONMENT
@@ -15,7 +15,3 @@ services:
         sync: false
       - key: OPENAI_API_KEY
         sync: false
-    disk:
-      name: learneasy-data
-      mountPath: /app/data
-      sizeGB: 1
