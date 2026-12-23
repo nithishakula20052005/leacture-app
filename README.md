@@ -1,93 +1,69 @@
 # LearnEasy — AI Lecture Study Platform
 
-Upload a lecture recording, PDF slide deck, transcript (`.srt`, `.vtt`, `.txt`, `.md`), or video URL to generate:
+Upload a lecture video/audio, YouTube link, PDF slide deck, or transcript (`.srt`, `.vtt`, `.txt`, `.md`) and get:
 
-- **Interactive Notes** with ELI5 analogies, mini-quizzes, formula variable explorer, personal margin notes, mastery progress bar, checklist, and Markdown export.
-- **Lecture PPT Generator** with 16:9 interactive slides, 4 themes, fullscreen presenter mode, speaker notes, custom slide editor, and **real `.pptx` PowerPoint download** (plus HTML & Markdown export).
-- **AI Assistant** with citation-backed RAG answers, clickable timestamps/slide references, expandable matched passages, persistent chat history, and automatic refusal when the lecture lacks evidence.
-- **Quiz & Review** with instant feedback, verifiable source citations, persisted scores, and retake support.
-- **Similar Videos** with curated links from YouTube, MIT OCW, Stanford, and Coursera plus topic search.
+- **Interactive Notes**: Topic summaries, ELI5 analogies, mini-quizzes, formula breakdowns, personal margin notes, checklist, and Markdown export.
+- **Lecture PPT**: Auto-generated 16:9 slide deck with speaker notes, themes, fullscreen presenter mode, inline slide editing, and `.pptx` PowerPoint download.
+- **AI Assistant (RAG)**: Cited Q&A with clickable timestamps/slide references and safe refusal when the lecture lacks evidence.
+- **Quiz & Review**: Multiple-choice assessment with cited explanations and persisted progress.
+- **Similar Videos**: Curated educational links (YouTube, MIT OCW, Stanford, Coursera) and topic search.
 
-## Architecture
+## Repository Structure
 
 ```text
-React + Vite + Tailwind (frontend)
-        │  REST API (/api/*)
-FastAPI Backend (backend/app)
-  ├── Ingestion & Parsing (PDF via pypdf, SRT/VTT/TXT, Audio/Video, URL oEmbed)
-  ├── Overlapping Chunker (preserves timestamps & page IDs)
-  ├── Deterministic Vector Index (BLAKE2b signed hashing + IDF cosine + keyword overlap)
-  ├── RAG Engine (optional Gemini / OpenAI + zero-cost local extractive mode)
-  ├── PPTX & Markdown Exporters (python-pptx)
-  └── SQLite (WAL mode) — lectures, background jobs, chat history, study progress
+├── backend/
+│   ├── app/
+│   │   ├── ai/            # LLM adapter (Gemini/OpenAI), RAG engine, content generators
+│   │   ├── export/        # PowerPoint (.pptx) & Markdown exporters
+│   │   ├── ingestion/     # PDF, YouTube transcript, subtitle & text parsers + chunker
+│   │   ├── config.py      # Environment & path settings
+│   │   ├── database.py    # SQLite (WAL) persistence for lectures, jobs, chat & progress
+│   │   ├── jobs.py        # Async background ingestion pipeline
+│   │   ├── main.py        # FastAPI routes + static SPA serving
+│   │   ├── models.py      # Pydantic schemas (snake_case Python / camelCase JSON)
+│   │   ├── seed.py        # Demo lectures (CS 229 & CS 106B)
+│   │   └── vector_store.py# Deterministic BLAKE2b + IDF cosine vector index
+│   ├── tests/             # Pytest API & pipeline tests
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── components/    # Navbar, UploadModal, NotesView, PresentationView, ChatView, QuizView, RelatedVideosView
+│   │   ├── services/      # Typed REST API client
+│   │   ├── types/         # TypeScript interfaces
+│   │   └── App.tsx
+│   └── package.json
+├── Dockerfile             # Multi-stage production build (Node + Python)
+├── docker-compose.yml
+├── render.yaml            # One-click Render Blueprint deployment
+└── .env.example
 ```
 
-## Quick Start (Local Development)
+## Quick Start (Local)
 
-1. **Copy environment template** (optional — works with zero API keys):
-   ```bash
-   cp .env.example .env
-   ```
-
-2. **Backend**:
-   ```bash
-   cd backend
-   pip install -r requirements.txt
-   python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-   ```
-
-3. **Frontend** (new terminal):
-   ```bash
-   cd frontend
-   npm install
-   npm run dev
-   ```
-   Open `http://localhost:5173`. Vite proxies `/api` to `http://127.0.0.1:8000`.
-
-On Windows, you can also run `./start.ps1`.
-
-## Deploy with Docker (Single Container)
+Works out-of-the-box with zero API keys (optionally add `GEMINI_API_KEY` or `OPENAI_API_KEY` in `.env` for LLM synthesis & Whisper transcription).
 
 ```bash
-docker compose up --build -d
-```
-
-Open `http://localhost:8000`. The FastAPI server serves both the REST API and the production-built React SPA, persisting SQLite data and uploads in the `learneasy_data` Docker volume.
-
-## Deploy to Render
-
-This repo includes [render.yaml](render.yaml) for one-click Blueprint deployment using the multi-stage [Dockerfile](Dockerfile). Optional environment variables:
-- `GEMINI_API_KEY` — enables Gemini-powered RAG answers.
-- `OPENAI_API_KEY` — enables OpenAI GPT answers and Whisper audio transcription.
-
-## Running Tests
-
-```bash
+# 1. Backend
 cd backend
-python -m pytest -v
+pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+
+# 2. Frontend (separate terminal)
+cd frontend
+npm install
+npm run dev
 ```
+
+Open `http://localhost:5173`.
+
+## Deploy
+
+- **Docker**: `docker compose up --build -d` → `http://localhost:8000`
+- **Render**: Connect this repository as a Blueprint using `render.yaml`.
+
+## Tests
 
 ```bash
-cd frontend
-npm run build
+cd backend && python -m pytest -v
+cd frontend && npm run build
 ```
-
-## Key API Endpoints
-
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `GET` | `/api/health` | Service health, AI mode, lecture & chunk counts |
-| `GET` | `/api/lectures` | List all lectures |
-| `GET` | `/api/lectures/{id}` | Retrieve a single lecture |
-| `DELETE` | `/api/lectures/{id}` | Delete a lecture and uploaded media |
-| `PATCH` | `/api/lectures/{id}/slides` | Save edited/added/deleted PPT slides |
-| `GET` | `/api/lectures/{id}/export/pptx?theme=indigo` | Download styled PowerPoint (`.pptx`) |
-| `GET` | `/api/lectures/{id}/export/notes` | Download Markdown notes (`.md`) |
-| `POST` | `/api/upload/file` | Upload PDF/audio/video/transcript (background job) |
-| `POST` | `/api/upload/link` | Ingest public lecture URL (background job) |
-| `GET` | `/api/jobs/{job_id}` | Poll ingestion progress |
-| `GET` | `/api/lectures/{id}/search?q=...` | Timestamp/page-aware vector search |
-| `POST` | `/api/rag/ask` | Cited AI Assistant Q&A (persists chat) |
-| `GET/DELETE` | `/api/lectures/{id}/chat` | Load or clear chat history |
-| `GET/PUT` | `/api/lectures/{id}/progress` | Load or save notes/checklist/quiz progress |
-| `GET` | `/api/videos/recommend` | Fetch related educational video links |
